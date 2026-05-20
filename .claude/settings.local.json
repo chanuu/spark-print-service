@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(find \"C:\\\\Users\\\\Chanaka Chathuranga\\\\source\\\\repos\\\\spar.printserver\\\\spark.printserver.windows\" -name \"*.cs\" -not -path \"*/obj/*\" -not -path \"*/bin/*\" | head -30)",
+      "Read(//c/Users/Chanaka Chathuranga/source/repos/spar.printserver/spark.printserver.windows/**)",
+      "Bash(dir \"C:\\\\Users\\\\Chanaka Chathuranga\\\\source\\\\repos\\\\spar.printserver\\\\spark.printserver.windows\")",
+      "Bash(dotnet build *)"
+    ]
+  }
+}
