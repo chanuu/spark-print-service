@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Hosting;
 using SparkPrintService.Models;
 using SparkPrintService.Printers;
@@ -103,6 +104,38 @@ app.MapGet("/dashboard/test-print/{ip}/{port:int}", (string ip, int port) =>
     }
 });
 
+// ── USB / local printer endpoints (dashboard) ────────────────────────────────
+
+app.MapGet("/dashboard/printers", () =>
+    Results.Ok(UsbPrinter.GetInstalledPrinters()));
+
+app.MapGet("/dashboard/test-print-usb/{printerName}", (string printerName) =>
+{
+    var name = Uri.UnescapeDataString(printerName);
+    var content =
+        "\n================================\n" +
+        "         TEST PRINT\n" +
+        "================================\n" +
+        $"Printer : {name}\n" +
+        $"Time    : {DateTime.Now:yyyy-MM-dd HH:mm:ss}\n" +
+        "================================\n" +
+        "           ** OK **\n";
+    try
+    {
+        UsbPrinter.Print(name, content);
+        PrintJobLog.Record(name, 0, 1, true);
+        return Results.Ok(new { success = true });
+    }
+    catch (Exception ex)
+    {
+        PrintJobLog.Record(name, 0, 1, false, ex.Message);
+        return Results.Problem(
+            title: "Test Print Failed",
+            detail: ex.Message,
+            statusCode: StatusCodes.Status502BadGateway);
+    }
+});
+
 // ── WebSocket endpoint (replaces the HTTP REST API) ──────────────────────────
 
 app.MapGet("/ws", async (HttpContext ctx) =>
@@ -177,13 +210,19 @@ string Dispatch(string json)
 
     return (req.Action ?? "").ToLowerInvariant() switch
     {
-        "ping"       => Ok(new { pong = true, serverTime = DateTime.Now }),
-        "print"      => DoPrint(req),
-        "status"     => DoStatus(req),
-        "test_print" => DoTestPrint(req),
-        "jobs"       => Ok(new { success = true, jobs = PrintJobLog.GetAll() }),
-        "stats"      => DoStats(),
-        _            => Fail($"Unknown action '{req.Action}'")
+        "ping"            => Ok(new { pong = true, serverTime = DateTime.Now }),
+        // network printer actions
+        "print"           => DoPrint(req),
+        "status"          => DoStatus(req),
+        "test_print"      => DoTestPrint(req),
+        // usb / local printer actions
+        "list_printers"   => Ok(new { success = true, printers = UsbPrinter.GetInstalledPrinters() }),
+        "print_usb"       => DoPrintUsb(req),
+        "test_print_usb"  => DoTestPrintUsb(req),
+        // general
+        "jobs"            => Ok(new { success = true, jobs = PrintJobLog.GetAll() }),
+        "stats"           => DoStats(),
+        _                 => Fail($"Unknown action '{req.Action}'")
     };
 }
 
@@ -235,6 +274,48 @@ string DoTestPrint(WsRequest req)
     catch (Exception ex)
     {
         PrintJobLog.Record(req.Ip, port, 1, false, ex.Message);
+        return Fail(ex.Message);
+    }
+}
+
+string DoPrintUsb(WsRequest req)
+{
+    if (string.IsNullOrWhiteSpace(req.PrinterName)) return Fail("printerName is required");
+    int copies = Math.Max(1, req.Copies ?? 1);
+    try
+    {
+        for (int i = 0; i < copies; i++)
+            UsbPrinter.Print(req.PrinterName, req.Data ?? "");
+        PrintJobLog.Record(req.PrinterName, 0, copies, true);
+        return Ok(new { success = true });
+    }
+    catch (Exception ex)
+    {
+        PrintJobLog.Record(req.PrinterName, 0, copies, false, ex.Message);
+        return Fail(ex.Message);
+    }
+}
+
+string DoTestPrintUsb(WsRequest req)
+{
+    if (string.IsNullOrWhiteSpace(req.PrinterName)) return Fail("printerName is required");
+    var content =
+        "\n================================\n" +
+        "         TEST PRINT\n" +
+        "================================\n" +
+        $"Printer : {req.PrinterName}\n" +
+        $"Time    : {DateTime.Now:yyyy-MM-dd HH:mm:ss}\n" +
+        "================================\n" +
+        "           ** OK **\n";
+    try
+    {
+        UsbPrinter.Print(req.PrinterName, content);
+        PrintJobLog.Record(req.PrinterName, 0, 1, true);
+        return Ok(new { success = true });
+    }
+    catch (Exception ex)
+    {
+        PrintJobLog.Record(req.PrinterName, 0, 1, false, ex.Message);
         return Fail(ex.Message);
     }
 }
@@ -342,12 +423,14 @@ string BuildDashboard()
                 Connect to: <code>ws://localhost:5152/ws</code><br>
                 Send JSON — example print request:<br>
                 <code>{"action":"print","apiKey":"z4F2XG2YJ0lq9r7zY0bYvK5P2nQm8C6A4ZcJ5m1pU0s=","ip":"192.168.1.100","port":9100,"data":"Hello\n","copies":1}</code><br>
-                Actions: <code>ping</code> &nbsp;·&nbsp; <code>print</code> &nbsp;·&nbsp; <code>status</code> &nbsp;·&nbsp; <code>test_print</code> &nbsp;·&nbsp; <code>jobs</code> &nbsp;·&nbsp; <code>stats</code>
+                Network: <code>ping</code> &nbsp;·&nbsp; <code>print</code> &nbsp;·&nbsp; <code>status</code> &nbsp;·&nbsp; <code>test_print</code><br>
+                USB/Local: <code>list_printers</code> &nbsp;·&nbsp; <code>print_usb</code> &nbsp;·&nbsp; <code>test_print_usb</code><br>
+                General: <code>jobs</code> &nbsp;·&nbsp; <code>stats</code>
               </div>
             </div>
 
             <div class="panel">
-              <h2>Printer Status Check</h2>
+              <h2>Network Printer</h2>
               <div class="row">
                 <input id="ipInput" type="text" placeholder="192.168.1.100" />
                 <input id="portInput" type="number" value="9100" min="1" max="65535" />
@@ -355,6 +438,19 @@ string BuildDashboard()
                 <button id="printBtn" onclick="testPrint()" style="background:#0f766e">Test Print</button>
                 <span id="statusBadge"></span>
               </div>
+            </div>
+
+            <div class="panel">
+              <h2>USB / Local Printer</h2>
+              <div class="row" style="margin-bottom:10px">
+                <select id="usbSelect" style="padding:8px 12px;border:1px solid #ddd;border-radius:6px;font-size:.9em;min-width:280px;outline:none">
+                  <option value="">— loading printers —</option>
+                </select>
+                <button onclick="loadPrinters()" style="background:#475569">Refresh</button>
+                <button id="usbPrintBtn" onclick="testPrintUsb()" style="background:#0f766e">Test Print</button>
+                <span id="usbBadge"></span>
+              </div>
+              <div id="printerList" style="font-size:.82em;color:#666"></div>
             </div>
 
             <div class="tbl-wrap">
@@ -366,6 +462,49 @@ string BuildDashboard()
           </main>
           <script>
             setInterval(refreshData, 5000);
+            loadPrinters();
+
+            async function loadPrinters() {
+              try {
+                const r = await fetch('/dashboard/printers');
+                if (!r.ok) return;
+                const printers = await r.json();
+                const sel = document.getElementById('usbSelect');
+                sel.innerHTML = printers.length
+                  ? printers.map(p => `<option value="${escHtml(p.name)}">${escHtml(p.name)} (${p.type} — ${p.port})</option>`).join('')
+                  : '<option value="">No printers found</option>';
+                document.getElementById('printerList').textContent =
+                  `${printers.length} printer(s) found`;
+              } catch (e) {
+                document.getElementById('printerList').textContent = 'Failed to load printers';
+              }
+            }
+
+            async function testPrintUsb() {
+              const name = document.getElementById('usbSelect').value;
+              const badge = document.getElementById('usbBadge');
+              const btn = document.getElementById('usbPrintBtn');
+              if (!name) return;
+              btn.disabled = true;
+              badge.className = 'badge checking';
+              badge.textContent = 'Printing...';
+              try {
+                const r = await fetch(`/dashboard/test-print-usb/${encodeURIComponent(name)}`);
+                if (r.ok) {
+                  badge.className = 'badge online';
+                  badge.textContent = 'Print sent';
+                } else {
+                  const d = await r.json().catch(() => ({}));
+                  badge.className = 'badge offline';
+                  badge.textContent = d.detail || 'Print failed';
+                }
+              } catch {
+                badge.className = 'badge offline';
+                badge.textContent = 'ERROR';
+              } finally {
+                btn.disabled = false;
+              }
+            }
 
             async function refreshData() {
               try {

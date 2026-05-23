@@ -8,4 +8,5 @@ public class WsRequest
     public int? Port { get; set; }
     public string? Data { get; set; }
     public int? Copies { get; set; }
+    public string? PrinterName { get; set; }  // for USB / local printer actions
 }
